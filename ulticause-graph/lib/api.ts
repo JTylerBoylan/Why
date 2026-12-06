@@ -6,6 +6,7 @@ import { BudgetExceededError, LlmError, PlayerKeyError } from "./llm";
 import { runWithLlmContext, type LlmContext } from "./llm/context";
 import { PlayError } from "./play";
 import { ipSubject } from "./usage";
+import { allowRequest } from "./rate-limit";
 
 export const uuid = z.uuid();
 
@@ -13,14 +14,26 @@ export const uuid = z.uuid();
 export const PLAYER_KEY_HEADER = "x-anthropic-key";
 const KEY_SHAPE = /^sk-ant-[A-Za-z0-9_-]{20,}$/;
 
+/**
+ * The client's address. Behind a proxy (any real deployment) it is the first
+ * X-Forwarded-For hop; set TRUST_PROXY=0 when the app faces the internet
+ * directly, since clients could then forge the header.
+ */
+function clientIp(req: Request): string | null {
+  if (process.env.TRUST_PROXY === "0") return null;
+  return req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || req.headers.get("x-real-ip")?.trim() || null;
+}
+
 /** The caller's key (if any) and IP-based usage subject for the free caps. */
 function contextFor(req: Request): LlmContext {
   const key = req.headers.get(PLAYER_KEY_HEADER)?.trim() || null;
   if (key && !KEY_SHAPE.test(key)) throw new PlayError("That does not look like an Anthropic API key (it should start with sk-ant-).");
   const subjects = new Set<string>();
-  // Behind a proxy (any real deployment) the client address is the first hop.
-  const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || req.headers.get("x-real-ip")?.trim();
-  if (ip) subjects.add(ipSubject(ip));
+  const ip = clientIp(req);
+  if (ip) {
+    if (!allowRequest(ip)) throw new PlayError("Too many requests. Wait a minute and try again.", 429);
+    subjects.add(ipSubject(ip));
+  }
   return { apiKey: key, subjects };
 }
 

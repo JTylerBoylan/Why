@@ -14,6 +14,8 @@ From the folder above this one:
 
 It starts the Postgres container, installs dependencies if needed, migrates and seeds once, then runs the dev server.
 
+To deploy, see [DEPLOY.md](DEPLOY.md).
+
 ## Quick start (no server, no API key)
 
 ```bash

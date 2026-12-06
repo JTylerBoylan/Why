@@ -15,5 +15,20 @@ services:
       test: ["CMD-SHELL", "pg_isready -U ulticause"]
       interval: 5s
       retries: 10
+  # The production image against the database above, for a local check:
+  #   docker compose --profile app up --build
+  app:
+    profiles: ["app"]
+    build: .
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://ulticause:ulticause@db:5432/ulticause
+      # The image has no Claude credentials; pass a key, or it runs on the offline mock.
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      USAGE_SALT: ${USAGE_SALT:-local-test-salt}
+    ports:
+      - "3001:3000"
 volumes:
   pgdata:

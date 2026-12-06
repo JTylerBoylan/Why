@@ -6,6 +6,12 @@ import { config } from "./config";
 
 export function logEvent(stream: "llm" | "dedup" | "merge", event: Record<string, unknown>) {
   if (process.env.LOG_DISABLED === "1") return;
+  // LOG_DIR=stdout: one JSON line per event on stdout, for hosts that collect
+  // container output (their disks are usually temporary).
+  if (config.logDir === "stdout") {
+    console.log(JSON.stringify({ log: stream, at: new Date().toISOString(), ...event }));
+    return;
+  }
   try {
     fs.mkdirSync(config.logDir, { recursive: true });
     fs.appendFileSync(

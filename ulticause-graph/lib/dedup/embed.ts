@@ -30,7 +30,8 @@ function hashEmbedder(dim: number): Embedder {
 }
 
 async function localEmbedder(model: string): Promise<Embedder> {
-  const { pipeline } = await import("@huggingface/transformers");
+  const { pipeline, env } = await import("@huggingface/transformers");
+  if (config.embeddingCacheDir) env.cacheDir = config.embeddingCacheDir;
   const extract = await pipeline("feature-extraction", model, { dtype: "fp32" });
   return async (texts) => {
     const out = await extract(texts, { pooling: "mean", normalize: true });

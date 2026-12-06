@@ -161,6 +161,15 @@ export const config = {
   get freeCallsPerTurn(): number {
     return num("FREE_AI_CALLS_PER_TURN", 10);
   },
+  /** Requests per minute per IP to routes that can call the model. 0 = no limit. */
+  get rateLimitPerMinute(): number {
+    return num("RATE_LIMIT_PER_MINUTE", 30);
+  },
+  /** Where the embedding model is cached (the Docker image bakes it in here). */
+  get embeddingCacheDir(): string | undefined {
+    return process.env.EMBEDDING_CACHE_DIR || undefined;
+  },
+
   /** Salt for hashing IP addresses in the usage table. Set it in production. */
   get usageSalt(): string {
     return process.env.USAGE_SALT || "ulticause-dev-salt";
