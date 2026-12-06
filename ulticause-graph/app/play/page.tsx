@@ -1,9 +1,10 @@
 "use client";
 import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
+import { AiPanel } from "../ai-panel";
 import { api, getUserId, KIND_LABEL, setUserId, STATUS_LABEL } from "../client";
 import { SummaryCard } from "../summary-card";
-import type { Candidate, CandidatesResponse, ChainSummary, PickResponse, StatementView } from "../types";
+import type { AiStatus, Candidate, CandidatesResponse, ChainSummary, PickResponse, StatementView } from "../types";
 
 type Phase = "start" | "thinking" | "choosing" | "saving" | "ended";
 
@@ -29,7 +30,22 @@ function Play() {
   const [summary, setSummary] = useState<ChainSummary | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [typed, setTyped] = useState("");
+  const [ai, setAi] = useState<AiStatus | null>(null);
+  const [aiUnavailable, setAiUnavailable] = useState(false);
   const startedFromParam = useRef(false);
+
+  // Free turns left / own key: refreshed on load and whenever the key changes.
+  useEffect(() => {
+    const refresh = () => {
+      const userId = getUserId();
+      api<AiStatus>(`/api/ai${userId ? `?userId=${userId}` : ""}`)
+        .then(setAi)
+        .catch(() => setAi(null));
+    };
+    refresh();
+    window.addEventListener("ulticause-key", refresh);
+    return () => window.removeEventListener("ulticause-key", refresh);
+  }, []);
 
   const fetchCandidates = useCallback(async (id: string) => {
     setPhase("thinking");
@@ -43,6 +59,8 @@ function Play() {
       }
       setCandidates(res.candidates);
       setModelSaysNoDeeper(Boolean(res.modelSaysNoDeeper));
+      setAiUnavailable(res.aiUnavailable);
+      setAi(res.ai);
       setPhase("choosing");
     } catch (e) {
       setError((e as Error).message);
@@ -163,6 +181,7 @@ function Play() {
           </div>
         </form>
         {error && <p className="error">{error}</p>}
+        <AiPanel status={ai} />
       </main>
     );
   }
@@ -200,6 +219,13 @@ function Play() {
             </p>
           )}
           {error && <p className="error">{error}</p>}
+          {aiUnavailable && phase === "choosing" && (
+            <p className="notice">
+              {candidates.length
+                ? "Today's free AI turns are used up, so these explanations come from the graph. Add your own Anthropic key below for fresh ones."
+                : "Nobody has explained this yet, and today's free AI turns are used up. Add your own Anthropic key below and try again, or choose “No deeper reason” or “Stop here”."}
+            </p>
+          )}
           {modelSaysNoDeeper && phase === "choosing" && (
             <p className="notice">The AI knows no deeper explanation. These come from other players; or choose “No deeper reason”.</p>
           )}
@@ -234,7 +260,7 @@ function Play() {
           )}
 
           <div className="row" style={{ marginTop: 8 }}>
-            {error && phase === "choosing" && candidates.length === 0 && sessionId && (
+            {(error || aiUnavailable) && phase === "choosing" && candidates.length === 0 && sessionId && (
               <button className="primary" onClick={() => void fetchCandidates(sessionId)}>
                 Try again
               </button>
@@ -247,6 +273,7 @@ function Play() {
             </button>
             {phase === "saving" && <span className="spinner" aria-label="Saving" />}
           </div>
+          <AiPanel key={aiUnavailable && candidates.length === 0 ? "open" : "closed"} status={ai} startOpen={aiUnavailable && candidates.length === 0} />
         </>
       )}
     </main>

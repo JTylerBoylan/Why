@@ -89,6 +89,9 @@ eval/               105 labeled same/different pairs and the scorer
 | `POST /api/edges/:id/flag` | `{userId?, reason?}` |
 | `GET /api/users/:id/fingerprint` | Branch share, ulticauses reached, average depth, … |
 | `GET /api/status` | Active providers and graph size |
+| `GET /api/ai?userId=` | Where fresh explanations come from for this player (`owner`, `player`, `mock`, `off`) and free turns left today |
+
+Routes that call the model accept the player's own key in the `x-anthropic-key` header.
 
 ## Milestone status
 
@@ -127,7 +130,22 @@ Measured with Claude from "People get tired at night." (2026-12-06): 21 whys bef
 - **Logging:** prompts, responses and dedup decisions go to `logs/*.jsonl` (tagged with session id) rather than a new table, to avoid changing the data model.
 - **Compound picks:** a split candidate's claim nearest the effect is linked to the current statement, and the next "Why?" asks about the deepest claim. `turns.offered` also records the resolved statement id and `chosen`/`nextStatementId` on the picked candidate.
 - **Seed details:** a few seed items had dangling pronouns ("Ancestors who did…", "…require this"), so their expected splits spell out the referent. Chain 4's "Their disobedience…" also carries the Abrahamic frame. Chain 5 is left unfinished, as in the plan.
+- **`llm_usage` table:** added with the owner's approval for the free-play caps. It is separate from the plan's tables and changes none of them.
 - **Unpicked proposals (`PROPOSALS=gate`, default):** the plan saves every unpicked card as a low-weight proposal edge. That turned each AI card nobody picked into a dead-end statement (about 60 from one 21-step chain). Now an unpicked card becomes a proposal edge only when it matched a statement already in the graph; new AI text stays in `turns.offered` (so the summary's branches not taken still show it) until a player picks it. `PROPOSALS=keep` restores the plan's rule. Nothing is deleted; statements created before this change stay, but "Random statement" no longer starts from AI text nobody picked.
+
+## Who pays: free turns and player keys
+
+The server's key pays for a capped amount of free play each day (UTC). Past the cap, the game keeps working from the graph, and players can add their own Anthropic key for fresh explanations.
+
+- **A free turn** is one fresh set of AI explanations. Graph cards and cached AI cards cost nothing and are never capped. Each player gets `FREE_AI_TURNS_PER_PLAYER` (default 30) a day, each IP address the same (so clearing the browser does not reset it), and the whole site `FREE_AI_TURNS_SITE` (default 1000). Split and same-claim calls are capped at `FREE_AI_CALLS_PER_TURN` (10) times the turn cap, so typed starting statements cannot be used to run up the bill.
+- **Past the cap**, fresh explanations stop: the cards come from the graph only, and split and same-claim fall back to the offline heuristics. If nobody has explained the statement yet, the player is asked to add a key, choose "No deeper reason", or stop. Nothing is saved for that empty turn, so "Try again" works once a key is added.
+- **A player's own key** ("Use my own Anthropic key" on the play page) is kept in their browser (sessionStorage, or localStorage if they tick "remember") and sent in the `x-anthropic-key` header with their requests. The server uses it for that request only and never stores or logs it. Their calls are not capped and are billed to their account. A rejected key, an empty credit balance or a rate limit is reported to them plainly.
+- **BYOK only:** set `FREE_AI_TURNS_PER_PLAYER=0`; a deployment then needs no Anthropic key of its own.
+- **Usage** is recorded in `llm_usage` (calls, turns, tokens per day for the site, each player and each IP), split by whose key paid. IP addresses are stored only as salted hashes; set `USAGE_SALT` in production. The client IP is read from `X-Forwarded-For`, so deploy behind a proxy that sets it.
+
+```sql
+select subject, key_source, turns, calls, input_tokens, output_tokens from llm_usage where day = current_date and subject = 'site';
+```
 
 ## Cost and latency
 

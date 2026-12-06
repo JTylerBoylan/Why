@@ -145,6 +145,27 @@ export const config = {
     return process.env.SPLIT_SKIP_ATOMIC !== "0";
   },
 
+  /**
+   * Free play on the server's key, per UTC day. A "turn" is one fresh set of
+   * AI explanations (cached and graph cards are free). Per player and per IP
+   * address (stored hashed), and for the whole site. 0 = no free AI turns: only
+   * players with their own key get fresh explanations.
+   */
+  get freeTurnsPerPlayer(): number {
+    return num("FREE_AI_TURNS_PER_PLAYER", 30);
+  },
+  get freeTurnsSite(): number {
+    return num("FREE_AI_TURNS_SITE", 1000);
+  },
+  /** Split and same-claim calls allowed per free turn, against typed-start spam. */
+  get freeCallsPerTurn(): number {
+    return num("FREE_AI_CALLS_PER_TURN", 10);
+  },
+  /** Salt for hashing IP addresses in the usage table. Set it in production. */
+  get usageSalt(): string {
+    return process.env.USAGE_SALT || "ulticause-dev-salt";
+  },
+
   /** Chains deeper than this are ended by the mock provider. */
   get mockMaxDepth(): number {
     return num("MOCK_MAX_DEPTH", 14);

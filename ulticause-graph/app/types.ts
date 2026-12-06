@@ -40,14 +40,22 @@ export type ChainSummary = {
   branchesTaken: string[];
 };
 
+export type AiStatus = {
+  source: "player" | "owner" | "mock" | "off";
+  freeTurnsLeft: number | null;
+  freeTurnsPerDay: number;
+};
+
 export type CandidatesResponse =
   | {
       noDeeper: false;
-      turnId: string;
+      turnId: string | null;
       step: number;
       statement: StatementView;
       candidates: Candidate[];
       modelSaysNoDeeper?: boolean;
+      aiUnavailable: boolean;
+      ai: AiStatus;
     }
   | { noDeeper: true; ulticauseKind: string; statement: StatementView; summary: ChainSummary };
 

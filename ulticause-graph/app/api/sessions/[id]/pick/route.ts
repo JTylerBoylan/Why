@@ -12,5 +12,5 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     const id = uuid.parse((await params).id);
     const { index } = Body.parse(await jsonBody(req));
     return pick(db, id, index);
-  });
+  }, req);
 }

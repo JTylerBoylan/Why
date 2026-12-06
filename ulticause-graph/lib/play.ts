@@ -19,7 +19,9 @@ import { getStatement, randomStartStatement, type StatementView } from "./graph/
 import { markUlticause, unmarkUlticause } from "./graph/ulticause";
 import { knownRoots, nearbyRooted, stepsToRoot } from "./graph/roots";
 import { config } from "./config";
-import { currentProvider, llm } from "./llm";
+import { BudgetExceededError, currentProvider, llm } from "./llm";
+import { llmContext, meterUser } from "./llm/context";
+import { freeBudget } from "./usage";
 import { generateExplanationsOutput } from "./llm/prompts/generate-explanations.schema";
 
 export class PlayError extends Error {
@@ -52,6 +54,7 @@ export type StartInput = { statementId?: string; text?: string; random?: boolean
 
 export async function startSession(db: Db, input: StartInput) {
   const user = await ensureUser(db, input.userId, input.handle);
+  meterUser(user.id);
   let startId: string | null = null;
 
   if (input.statementId) {
@@ -153,6 +156,7 @@ function rootRank(o: OfferedCandidate): number {
 export async function getCandidates(db: Db, sessionId: string) {
   const { session, turns: sessionTurns } = await loadSession(db, sessionId);
   if (session.endedAt) throw new PlayError("session has ended", 409);
+  meterUser(session.userId);
   const currentId = currentStatementId(session, sessionTurns);
   const current = await getStatement(db, currentId);
   if (!current) throw new PlayError("current statement missing", 500);
@@ -160,7 +164,15 @@ export async function getCandidates(db: Db, sessionId: string) {
   // Asking again before picking returns the same cards (no new model call).
   const last = sessionTurns[sessionTurns.length - 1];
   if (last && !last.chosenEdgeId && last.statementId === currentId) {
-    return { turnId: last.id, step: last.step, statement: current, candidates: last.offered.map(toView), noDeeper: false as const };
+    return {
+      turnId: last.id as string | null,
+      step: last.step,
+      statement: current,
+      candidates: last.offered.map(toView),
+      noDeeper: false as const,
+      aiUnavailable: false,
+      ai: await aiStatus(db),
+    };
   }
 
   // A statement already marked as a root ends the chain: no model call needed.
@@ -199,6 +211,7 @@ export async function getCandidates(db: Db, sessionId: string) {
   // 2. AI candidates: reused from an earlier session on this statement when
   // possible (no model call), otherwise fresh from the model.
   let modelSaysNoDeeper = false;
+  let aiUnavailable = false;
   let ulticauseKind: OfferedCandidate["rootKind"] = null;
   const cached = await cachedAiCandidates(db, currentId, sessionId);
   for (const o of cached) addAi(o);
@@ -206,7 +219,8 @@ export async function getCandidates(db: Db, sessionId: string) {
   if (fromCache) {
     logEvent("dedup", { sessionId, step: "candidate-cache", statementId: currentId, reused: offered.filter((o) => o.source === "ai").length });
   } else {
-    const ai = await llm.generate(
+    const ai = await llm
+      .generate(
       "generate-explanations",
       {
         statement: current.text,
@@ -218,15 +232,22 @@ export async function getCandidates(db: Db, sessionId: string) {
         known_roots: roots.map((r) => ({ text: r.text, kind: r.kind })),
         nearby_rooted: nearby.map((n) => ({ text: n.text, steps_to_root: n.steps_to_root })),
       },
-      generateExplanationsOutput,
-      { sessionId },
-    );
-    modelSaysNoDeeper = ai.no_deeper_explanation;
-    ulticauseKind = ai.ulticause_kind;
+        generateExplanationsOutput,
+        { sessionId },
+      )
+      .catch((err) => {
+        // Free turns used up and no player key: play on from the graph only.
+        if (err instanceof BudgetExceededError) return null;
+        throw err;
+      });
+    if (!ai) aiUnavailable = true;
+    modelSaysNoDeeper = ai?.no_deeper_explanation ?? false;
+    ulticauseKind = ai?.ulticause_kind ?? null;
 
     // 3. Split and match every fresh candidate before showing it (in parallel).
-    const analyses = await Promise.all(ai.candidates.map((c) => analyzeText(db, c.text, { sessionId })));
-    ai.candidates.forEach((c, i) => {
+    const fresh = ai?.candidates ?? [];
+    const analyses = await Promise.all(fresh.map((c) => analyzeText(db, c.text, { sessionId })));
+    fresh.forEach((c, i) => {
       const analysis = analyses[i];
       const shape = splitShape(analysis.claims.length, analysis.links);
       const topClaim = analysis.claims[shape.top[0]];
@@ -266,6 +287,21 @@ export async function getCandidates(db: Db, sessionId: string) {
     return x === y ? 0 : x < y ? -1 : 1;
   });
 
+  // Nothing in the graph and no AI available: the player can add a key, call
+  // it a root, or stop. No turn is saved, so asking again works.
+  if (offered.length === 0 && aiUnavailable) {
+    return {
+      turnId: null as string | null,
+      step: sessionTurns.length + 1,
+      statement: current,
+      candidates: [] as CandidateView[],
+      noDeeper: false as const,
+      modelSaysNoDeeper: false,
+      aiUnavailable,
+      ai: await aiStatus(db),
+    };
+  }
+
   // 4. Nothing deeper is known: end the chain at an ulticause.
   if (offered.length === 0) {
     const kind = ulticauseKind ?? "unknown";
@@ -279,12 +315,14 @@ export async function getCandidates(db: Db, sessionId: string) {
     .values({ sessionId, step: sessionTurns.length + 1, statementId: currentId, offered })
     .returning();
   return {
-    turnId: turn.id,
+    turnId: turn.id as string | null,
     step: turn.step,
     statement: current,
     candidates: offered.map(toView),
     noDeeper: false as const,
     modelSaysNoDeeper,
+    aiUnavailable,
+    ai: await aiStatus(db),
   };
 }
 
@@ -336,6 +374,25 @@ async function refreshMatch(db: Db, c: { text: string; matchedStatementId: strin
   return { text: c.text, matchedStatementId: id };
 }
 
+export type AiStatus = {
+  /** player: their own key; owner: the server's key (free turns); mock: offline; off: graph only. */
+  source: "player" | "owner" | "mock" | "off";
+  /** Free AI turns left today for this player; null with their own key. */
+  freeTurnsLeft: number | null;
+  freeTurnsPerDay: number;
+};
+
+/** Where fresh explanations come from for the current request's player. */
+export async function aiStatus(db: Db, userId?: string): Promise<AiStatus> {
+  if (userId) meterUser(userId);
+  const ctx = llmContext();
+  const perDay = config.freeTurnsPerPlayer;
+  if (ctx?.apiKey) return { source: "player", freeTurnsLeft: null, freeTurnsPerDay: perDay };
+  const { turnsLeft } = await freeBudget(db, ctx?.subjects ?? []);
+  const source = turnsLeft <= 0 ? "off" : currentProvider().name === "mock" ? "mock" : "owner";
+  return { source, freeTurnsLeft: turnsLeft, freeTurnsPerDay: perDay };
+}
+
 async function textsFor(db: Db, ids: string[]): Promise<string[]> {
   const out: string[] = [];
   for (const id of ids) {
@@ -355,6 +412,7 @@ export async function pick(db: Db, sessionId: string, index: number) {
   if (!Number.isInteger(index) || index < 0 || index >= turn.offered.length) {
     throw new PlayError(`index must be between 0 and ${turn.offered.length - 1}`);
   }
+  meterUser(session.userId);
   const effectId = turn.statementId;
   const ctx = { sessionId };
 

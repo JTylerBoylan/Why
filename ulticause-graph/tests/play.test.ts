@@ -10,6 +10,10 @@ import { endSession, getCandidates, pick, sessionSummary, startSession } from ".
 import { clearLlmMemo, setLlmProvider } from "../lib/llm";
 import { mockProvider } from "../lib/llm/mock";
 import { looksAtomic, resolveClaim } from "../lib/dedup";
+import { runWithLlmContext } from "../lib/llm/context";
+import { llmUsage } from "../lib/db/schema";
+import { ipSubject } from "../lib/usage";
+import { handle } from "../lib/api";
 import { fingerprint } from "../lib/fingerprint";
 import { seedChains } from "../seed/chains";
 import { seed } from "../scripts/seed";
@@ -375,5 +379,91 @@ describe("cost: caching and skipped calls", () => {
       await analyzeText(db, text);
     });
     expect(calls["split-claims"]).toBe(1);
+  });
+});
+
+describe("hybrid: free caps, graph-only fallback, player keys", () => {
+  const PLAYER_KEY = "sk-ant-test-0000000000000000000000";
+  const inRequest = <T,>(fn: () => Promise<T>, apiKey: string | null = null) =>
+    runWithLlmContext({ apiKey, subjects: new Set([ipSubject("203.0.113.7")]) }, fn);
+
+  async function withEnv<T>(env: Record<string, string>, fn: () => Promise<T>) {
+    Object.assign(process.env, env);
+    try {
+      return await fn();
+    } finally {
+      for (const k of Object.keys(env)) delete process.env[k];
+    }
+  }
+
+  it("falls back to graph-only play when a player's free turns are used up", async () => {
+    await withEnv({ FREE_AI_TURNS_PER_PLAYER: "1", CANDIDATE_CACHE_HOURS: "0" }, async () => {
+      // Turn 1 is free and fresh.
+      const first = await inRequest(() => startSession(db, { text: "Kites rise on steady wind." }));
+      const a = await inRequest(() => getCandidates(db, first.session.id));
+      if (a.noDeeper) throw new Error("unexpected end");
+      expect(a.aiUnavailable).toBe(false);
+      expect(a.candidates.some((x) => x.source === "ai")).toBe(true);
+      expect(a.ai).toMatchObject({ source: "off", freeTurnsLeft: 0 }); // that was the last free one
+
+      // Same player, new statement with nothing in the graph: no cards, no turn saved.
+      const second = await inRequest(() => startSession(db, { text: "Gliders stay aloft in thermals.", userId: first.user.id }));
+      const b = await inRequest(() => getCandidates(db, second.session.id));
+      if (b.noDeeper) throw new Error("unexpected end");
+      expect(b).toMatchObject({ aiUnavailable: true, candidates: [], turnId: null, ai: { source: "off" } });
+      expect(await db.select().from(turns).where(eq(turns.sessionId, second.session.id))).toEqual([]);
+
+      // A statement the graph already explains still plays, from the graph only.
+      const clothes = await idOf("People wear clothes.");
+      const third = await inRequest(() => startSession(db, { statementId: clothes, userId: first.user.id }));
+      const c = await inRequest(() => getCandidates(db, third.session.id));
+      if (c.noDeeper) throw new Error("unexpected end");
+      expect(c.aiUnavailable).toBe(true);
+      expect(c.candidates.length).toBeGreaterThan(0);
+      expect(c.candidates.every((x) => x.source === "graph")).toBe(true);
+    });
+  });
+
+  it("the IP cap applies across new anonymous players", async () => {
+    await withEnv({ FREE_AI_TURNS_PER_PLAYER: "1", CANDIDATE_CACHE_HOURS: "0" }, async () => {
+      // The previous test used this IP's one free turn; a fresh player id does not reset it.
+      const s = await inRequest(() => startSession(db, { text: "Paper planes glide downward." }));
+      const r = await inRequest(() => getCandidates(db, s.session.id));
+      expect(!r.noDeeper && r.aiUnavailable).toBe(true);
+    });
+  });
+
+  it("a player's own key bypasses the caps and is metered separately", async () => {
+    await withEnv({ FREE_AI_TURNS_PER_PLAYER: "0", CANDIDATE_CACHE_HOURS: "0" }, async () => {
+      setLlmProvider(mockProvider); // stands in for Claude with the player's key
+      try {
+        const s = await inRequest(() => startSession(db, { text: "Balloons float in denser air." }), PLAYER_KEY);
+        const r = await inRequest(() => getCandidates(db, s.session.id), PLAYER_KEY);
+        if (r.noDeeper) throw new Error("unexpected end");
+        expect(r.aiUnavailable).toBe(false);
+        expect(r.ai.source).toBe("player");
+        expect(r.candidates.some((x) => x.source === "ai")).toBe(true);
+        const rows = await db.select().from(llmUsage).where(eq(llmUsage.subject, `user:${s.user.id}`));
+        expect(rows.find((u) => u.keySource === "player")?.turns).toBe(1);
+        expect(rows.find((u) => u.keySource === "owner")).toBeUndefined();
+      } finally {
+        setLlmProvider(null);
+      }
+    });
+  });
+
+  it("records free usage per player, per hashed IP and for the site", async () => {
+    const rows = await db.select().from(llmUsage);
+    const owner = rows.filter((u) => u.keySource === "owner");
+    expect(owner.find((u) => u.subject === "site")?.turns).toBeGreaterThanOrEqual(1);
+    expect(owner.some((u) => u.subject.startsWith("user:"))).toBe(true);
+    expect(owner.some((u) => u.subject === ipSubject("203.0.113.7"))).toBe(true);
+    expect(rows.some((u) => u.subject.includes("203.0.113.7"))).toBe(false);
+  });
+
+  it("rejects a malformed player key before calling the model", async () => {
+    const req = new Request("http://localhost/api/sessions", { headers: { "x-anthropic-key": "not-a-key" } });
+    const res = await handle(async () => ({ ok: true }), req);
+    expect(res.status).toBe(400);
   });
 });

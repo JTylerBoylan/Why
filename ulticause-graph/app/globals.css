@@ -98,7 +98,7 @@ button.ghost { background: transparent; }
 button.link { border: none; background: none; padding: 0; color: var(--accent); }
 .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
 
-input[type="text"], input[type="search"] {
+input[type="text"], input[type="search"], input[type="password"] {
   font: inherit; padding: 9px 12px; border-radius: 8px; border: 1px solid var(--border);
   background: var(--surface); color: var(--text); width: 100%; min-width: 0;
 }
@@ -151,3 +151,6 @@ input:focus, button:focus-visible { outline: 2px solid var(--accent); outline-of
 }
 .legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 13px; color: var(--muted); margin-top: 8px; }
 .dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 5px; vertical-align: -1px; }
+
+
+.ai-panel { margin-top: 16px; }

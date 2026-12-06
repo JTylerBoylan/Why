@@ -3,22 +3,39 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { betaZodOutputFormat } from "@anthropic-ai/sdk/helpers/beta/zod";
 import { config } from "../config";
-import { LlmError, type LlmProvider, type PromptDefinition } from "./types";
+import { LlmError, PlayerKeyError, type CompleteOptions, type LlmProvider, type PromptDefinition } from "./types";
 
 let client: Anthropic | null = null;
 
-function getClient(): Anthropic {
+function getClient(apiKey?: string | null): Anthropic {
+  // A player's own key gets a client for this call only; it is never stored.
+  if (apiKey) return new Anthropic({ apiKey, maxRetries: 1 });
   // With no explicit key the SDK resolves ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN
   // or an `ant auth login` profile.
   client ??= config.llmApiKey ? new Anthropic({ apiKey: config.llmApiKey }) : new Anthropic();
   return client;
 }
 
+/** Explains a failure caused by the player's key without echoing the key. */
+function playerKeyError(err: unknown, promptName: string): PlayerKeyError | null {
+  if (!(err instanceof Anthropic.APIError)) return null;
+  const messages: Record<number, string> = {
+    401: "Anthropic rejected your API key. Check it, or remove it to play on the free turns.",
+    403: "Your API key is not allowed to use this model.",
+    429: "Your API key hit its rate limit. Wait a moment and try again.",
+  };
+  if (err.status === 400 && /credit balance/i.test(err.message)) {
+    return new PlayerKeyError("Your Anthropic account is out of credit.", promptName, 402);
+  }
+  const message = err.status ? messages[err.status] : undefined;
+  return message ? new PlayerKeyError(message, promptName, err.status!) : null;
+}
+
 export const anthropicProvider: LlmProvider = {
   name: "anthropic",
-  async complete<I, O>(prompt: PromptDefinition<I, O>, input: I): Promise<unknown> {
+  async complete<I, O>(prompt: PromptDefinition<I, O>, input: I, options: CompleteOptions = {}): Promise<unknown> {
     const model = config.modelFor(prompt.name);
-    const response = await getClient().beta.messages.parse({
+    const request = getClient(options.apiKey).beta.messages.parse({
       model,
       max_tokens: 16000,
       // If a safety classifier declines, the API re-runs the request on a
@@ -34,6 +51,14 @@ export const anthropicProvider: LlmProvider = {
         effort: prompt.deterministic ? "low" : "medium",
       },
     });
+    let response: Awaited<typeof request>;
+    try {
+      response = await request;
+    } catch (err) {
+      const keyError = options.apiKey ? playerKeyError(err, prompt.name) : null;
+      throw keyError ?? err;
+    }
+    options.onUsage?.({ inputTokens: response.usage.input_tokens, outputTokens: response.usage.output_tokens });
     if (response.stop_reason === "refusal") {
       throw new LlmError(
         `the model declined (${response.stop_details?.category ?? "no category"})`,

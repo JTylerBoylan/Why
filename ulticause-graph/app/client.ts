@@ -20,14 +20,54 @@ export function setUserId(id: string) {
   }
 }
 
+// A player's own Anthropic key. Kept in this browser only (sessionStorage, or
+// localStorage when they choose "remember"), and sent only to this site's API.
+const KEY_KEY = "ulticause.anthropicKey";
+
+export function getApiKey(): string | null {
+  try {
+    return sessionStorage.getItem(KEY_KEY) ?? localStorage.getItem(KEY_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function setApiKey(key: string | null, remember = false) {
+  try {
+    sessionStorage.removeItem(KEY_KEY);
+    localStorage.removeItem(KEY_KEY);
+    if (key) (remember ? localStorage : sessionStorage).setItem(KEY_KEY, key);
+  } catch {
+    // Storage blocked: the key cannot be kept.
+  }
+  window.dispatchEvent(new Event("ulticause-key"));
+}
+
+export class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly code: string | null,
+  ) {
+    super(message);
+  }
+}
+
 export async function api<T>(path: string, init?: { method?: string; body?: unknown }): Promise<T> {
+  const headers: Record<string, string> = {};
+  if (init?.body !== undefined) headers["content-type"] = "application/json";
+  const key = getApiKey();
+  if (key) headers["x-anthropic-key"] = key;
   const res = await fetch(path, {
     method: init?.method ?? "GET",
-    headers: init?.body !== undefined ? { "content-type": "application/json" } : undefined,
+    headers,
     body: init?.body !== undefined ? JSON.stringify(init.body) : undefined,
   });
   const json = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(json.error ? `${json.error}${json.details ? `: ${json.details}` : ""}` : `request failed (${res.status})`);
+  if (!res.ok) {
+    const message = json.error ? `${json.error}${json.details ? `: ${json.details}` : ""}` : `request failed (${res.status})`;
+    throw new ApiError(message, res.status, json.code ?? null);
+  }
   return json as T;
 }
 

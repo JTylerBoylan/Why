@@ -2,10 +2,13 @@
 // before changing it.
 import { sql } from "drizzle-orm";
 import {
+  bigint,
   boolean,
   check,
+  date,
   index,
   integer,
+  primaryKey,
   jsonb,
   pgEnum,
   pgTable,
@@ -170,6 +173,26 @@ export const edgeFlags = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [index("edge_flags_edge_user").on(t.edgeId, t.userId)],
+);
+
+/**
+ * Daily Claude usage, for the free-play caps. One row per day, subject and key
+ * source. subject is "site", "user:<uuid>" or "ip:<hash>" (never a raw IP).
+ * key_source "owner" is the server's key (capped); "player" is a player's own key.
+ * Added with the owner's approval (2026-12-06); not part of the plan's model.
+ */
+export const llmUsage = pgTable(
+  "llm_usage",
+  {
+    day: date("day").notNull(),
+    subject: text("subject").notNull(),
+    keySource: text("key_source").notNull(),
+    turns: integer("turns").notNull().default(0),
+    calls: integer("calls").notNull().default(0),
+    inputTokens: bigint("input_tokens", { mode: "number" }).notNull().default(0),
+    outputTokens: bigint("output_tokens", { mode: "number" }).notNull().default(0),
+  },
+  (t) => [primaryKey({ columns: [t.day, t.subject, t.keySource] })],
 );
 
 export type Statement = typeof statements.$inferSelect;

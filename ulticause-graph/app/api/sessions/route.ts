@@ -22,5 +22,5 @@ export async function POST(req: Request) {
     const body = Body.parse(await jsonBody(req));
     const { session, user, statement } = await startSession(db, body);
     return { sessionId: session.id, userId: user.id, handle: user.handle, statement };
-  });
+  }, req);
 }
