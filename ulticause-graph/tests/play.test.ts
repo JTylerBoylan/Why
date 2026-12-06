@@ -7,6 +7,9 @@ import { closesCycle, upsertEdge } from "../lib/graph/edges";
 import { mergeStatements } from "../lib/graph/merge";
 import { statementWithLinks } from "../lib/graph/paths";
 import { endSession, getCandidates, pick, sessionSummary, startSession } from "../lib/play";
+import { clearLlmMemo, setLlmProvider } from "../lib/llm";
+import { mockProvider } from "../lib/llm/mock";
+import { looksAtomic, resolveClaim } from "../lib/dedup";
 import { fingerprint } from "../lib/fingerprint";
 import { seedChains } from "../seed/chains";
 import { seed } from "../scripts/seed";
@@ -146,17 +149,37 @@ describe("milestone 2 + 5: play loop, ulticauses and summary", () => {
     expect(!again.noDeeper && again.turnId).toBe(c.turnId);
   });
 
-  it("keeps unpicked proposals as low-weight edges", async () => {
+  it("keeps unpicked new AI text out of the graph by default (PROPOSALS=gate)", async () => {
     const { session } = await startSession(db, { statementId: await idOf("Clothes signal identity.") });
     const c = await getCandidates(db, session.id);
     if (c.noDeeper) throw new Error("unexpected end");
-    const unpicked = c.candidates.find((x) => x.source === "ai")!;
+    const unpicked = c.candidates.find((x) => x.source === "ai" && !x.inGraph)!;
     await pick(db, session.id, c.candidates.find((x) => x.source === "graph")!.index);
-    const [e] = await rows<{ pick_count: number; proposal_count: number }>(
-      db,
-      sql`select e.pick_count, e.proposal_count from edges e join statements s on s.id = e.cause_id where s.text = ${unpicked.text}`,
-    );
-    expect(e).toEqual({ pick_count: 0, proposal_count: 1 });
+    const found = await db.select().from(statements).where(eq(statements.text, unpicked.text));
+    expect(found).toEqual([]);
+    // The card is still recorded with the turn.
+    const [t] = await db.select().from(turns).where(eq(turns.sessionId, session.id));
+    expect(t.offered.some((o) => o.text === unpicked.text && !o.chosen)).toBe(true);
+  });
+
+  it("keeps unpicked proposals as low-weight edges with PROPOSALS=keep", async () => {
+    process.env.PROPOSALS = "keep";
+    process.env.CANDIDATE_CACHE_HOURS = "0";
+    try {
+      const { session } = await startSession(db, { statementId: await idOf("Clothes signal identity.") });
+      const c = await getCandidates(db, session.id);
+      if (c.noDeeper) throw new Error("unexpected end");
+      const unpicked = c.candidates.find((x) => x.source === "ai")!;
+      await pick(db, session.id, c.candidates.find((x) => x.source === "graph")!.index);
+      const [e] = await rows<{ pick_count: number; proposal_count: number }>(
+        db,
+        sql`select e.pick_count, e.proposal_count from edges e join statements s on s.id = e.cause_id where s.text = ${unpicked.text}`,
+      );
+      expect(e).toEqual({ pick_count: 0, proposal_count: 1 });
+    } finally {
+      delete process.env.PROPOSALS;
+      delete process.env.CANDIDATE_CACHE_HOURS;
+    }
   });
 
   it("player 'no deeper reason' marks the current statement as an ulticause", async () => {
@@ -274,5 +297,83 @@ describe("steering toward roots", () => {
     const { session } = await startSession(db, { statementId: await idOf("Causes always come before effects.") });
     const c = await getCandidates(db, session.id);
     expect(c.noDeeper && c.ulticauseKind).toBe("physical_axiom");
+  });
+});
+
+describe("cost: caching and skipped calls", () => {
+  /** Runs fn with a provider that counts calls per prompt. */
+  async function counting<T>(fn: () => Promise<T>) {
+    const calls: Record<string, number> = {};
+    setLlmProvider({
+      name: "mock",
+      complete: (prompt, input) => {
+        calls[prompt.name] = (calls[prompt.name] ?? 0) + 1;
+        return mockProvider.complete(prompt, input);
+      },
+    });
+    try {
+      return { result: await fn(), calls };
+    } finally {
+      setLlmProvider(null);
+    }
+  }
+
+  it("reuses another session's AI cards for the same statement, with fresh graph matches", async () => {
+    const start = await idOf("Societies have rules about covering the body.");
+    const first = await startSession(db, { statementId: start });
+    const a = await getCandidates(db, first.session.id);
+    if (a.noDeeper) throw new Error("unexpected end");
+    const aiCard = a.candidates.find((x) => x.source === "ai" && !x.inGraph)!;
+    // Someone adds that exact explanation to the graph in the meantime.
+    await resolveClaim(db, { text: aiCard.text }, { origin: "user" });
+
+    const second = await startSession(db, { statementId: start });
+    const { result: b, calls } = await counting(() => getCandidates(db, second.session.id));
+    if (b.noDeeper) throw new Error("unexpected end");
+    expect(calls["generate-explanations"] ?? 0).toBe(0);
+    const again = b.candidates.find((x) => x.text === aiCard.text)!;
+    expect(again.inGraph).toBe(true);
+
+    // An unpicked card that is in the graph still gets a proposal edge.
+    const other = b.candidates.find((x) => x.index !== again.index)!;
+    await pick(db, second.session.id, other.index);
+    const [e] = await rows<{ pick_count: number; proposal_count: number }>(
+      db,
+      sql`select e.pick_count, e.proposal_count from edges e join statements s on s.id = e.cause_id
+           where s.text = ${aiCard.text} and e.effect_id = ${start}::uuid`,
+    );
+    expect(e).toEqual({ pick_count: 0, proposal_count: 1 });
+  });
+
+  it("calls the model again when the cache is off", async () => {
+    process.env.CANDIDATE_CACHE_HOURS = "0";
+    try {
+      const { session } = await startSession(db, { statementId: await idOf("Societies have rules about covering the body.") });
+      const { calls } = await counting(() => getCandidates(db, session.id));
+      expect(calls["generate-explanations"]).toBe(1);
+    } finally {
+      delete process.env.CANDIDATE_CACHE_HOURS;
+    }
+  });
+
+  it("skips the split call only for plainly single claims", () => {
+    expect(looksAtomic("Shorter wavelengths scatter more strongly off small particles.")).toBe(true);
+    expect(looksAtomic("Humans lack fur, so they need clothes.")).toBe(false);
+    expect(looksAtomic("Light scatters because air molecules are small.")).toBe(false);
+    expect(looksAtomic("It keeps the body warm.")).toBe(false);
+    expect(looksAtomic("That is what more means.")).toBe(false);
+    expect(looksAtomic("Attention and conflict are costly.")).toBe(false);
+    expect(looksAtomic("Rules exist. People follow rules.")).toBe(false);
+  });
+
+  it("answers a repeated deterministic call from memory", async () => {
+    clearLlmMemo();
+    const text = "Humans lack fur, so humans need clothes for warmth.";
+    const { calls } = await counting(async () => {
+      const { analyzeText } = await import("../lib/dedup");
+      await analyzeText(db, text);
+      await analyzeText(db, text);
+    });
+    expect(calls["split-claims"]).toBe(1);
   });
 });

@@ -60,6 +60,19 @@ export const config = {
   get llmModel(): string {
     return process.env.LLM_MODEL || "claude-opus-5-5";
   },
+  /**
+   * Model for one prompt: LLM_MODEL_<PROMPT_NAME> (e.g. LLM_MODEL_SPLIT_CLAIMS,
+   * LLM_MODEL_SAME_CLAIM), else LLM_MODEL. Lets the cheap, frequent prompts run
+   * on a smaller model; rerun `npm run eval` before trusting a change.
+   */
+  modelFor(promptName: string): string {
+    const key = `LLM_MODEL_${promptName.toUpperCase().replace(/[^A-Z0-9]+/g, "_")}`;
+    return process.env[key] || this.llmModel;
+  },
+  /** Repeated deterministic calls (split, same-claim) are answered from memory. 0 turns it off. */
+  get llmMemoSize(): number {
+    return num("LLM_MEMO_SIZE", 5000);
+  },
   get llmApiKey(): string | undefined {
     return process.env.LLM_API_KEY || undefined;
   },
@@ -107,6 +120,29 @@ export const config = {
   /** Chains should usually reach a root in about this many whys (steers the AI). */
   get chainTargetDepth(): number {
     return num("CHAIN_TARGET_DEPTH", 8);
+  },
+
+  /**
+   * What happens to AI cards nobody picked. "gate" (default): only cards that
+   * matched a statement already in the graph are saved, as low-weight proposal
+   * edges; new AI text stays in the turn record until someone picks it.
+   * "keep": every shown card becomes a statement (the plan's original rule).
+   */
+  get proposals(): "gate" | "keep" {
+    return process.env.PROPOSALS === "keep" ? "keep" : "gate";
+  },
+
+  /**
+   * Fresh AI candidates for a statement are reused for this many hours by
+   * later sessions asking about the same statement (no model call). 0 = off.
+   */
+  get candidateCacheHours(): number {
+    return num("CANDIDATE_CACHE_HOURS", 168);
+  },
+
+  /** Skip the split call for text that is plainly one claim (no connectives or pronouns). */
+  get skipAtomicSplit(): boolean {
+    return process.env.SPLIT_SKIP_ATOMIC !== "0";
   },
 
   /** Chains deeper than this are ended by the mock provider. */

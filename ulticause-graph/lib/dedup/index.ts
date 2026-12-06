@@ -27,15 +27,30 @@ export type TextAnalysis = {
 
 type Ctx = { sessionId?: string | null };
 
+// Words that join two assertions or point outside the text. Text with none of
+// them is one self-contained claim, so the split call can be skipped.
+const COMPOUND =
+  /[;:]|,\s*(so|and|but|which|while|since|as)\b|\b(because|so that|therefore|thus|hence|since|which|while|whereas|although|though|but|and|or|if|then|unless|until|when|whenever|so)\b/i;
+const POINTER = /\b(it|its|this|that|these|those|they|them|their|otherwise|he|she|him|her)\b/i;
+
+/** True when text is plainly a single self-contained claim. */
+export function looksAtomic(text: string): boolean {
+  const t = text.trim().replace(/[.!?]+$/, "");
+  if (!t || t.split(/\s+/).length > 25) return false;
+  if (/[.!?]\s/.test(t)) return false; // more than one sentence
+  return !COMPOUND.test(t) && !POINTER.test(t);
+}
+
 /** Splits text into atomic claims and matches each against the graph (read-only). */
 export async function analyzeText(db: Db, rawText: string, ctx: Ctx = {}): Promise<TextAnalysis> {
-  const split = await llm.generate("split-claims", { text: rawText }, splitClaimsOutput, ctx);
+  const split =
+    config.skipAtomicSplit && looksAtomic(rawText)
+      ? { claims: [rawText.trim()], links: [] }
+      : await llm.generate("split-claims", { text: rawText }, splitClaimsOutput, ctx);
   const texts = split.claims.map(normalizeText);
   const vectors = await embed(texts);
-  const claims: ClaimAnalysis[] = [];
-  for (let i = 0; i < texts.length; i++) {
-    claims.push({ text: texts[i], embedding: vectors[i], decision: await matchClaim(db, texts[i], vectors[i], ctx) });
-  }
+  const decisions = await Promise.all(texts.map((t, i) => matchClaim(db, t, vectors[i], ctx)));
+  const claims: ClaimAnalysis[] = texts.map((text, i) => ({ text, embedding: vectors[i], decision: decisions[i] }));
   if (claims.length > 1 || claims[0]?.text !== normalizeText(rawText)) {
     logEvent("dedup", { sessionId: ctx.sessionId ?? null, step: "split", raw: rawText, claims: texts, links: split.links });
   }

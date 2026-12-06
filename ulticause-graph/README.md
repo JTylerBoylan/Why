@@ -30,7 +30,8 @@ npm run dev
 | `npm run db:migrate` | Applies migrations (they also run automatically on first DB use) |
 | `npm run db:generate` | Generates a new migration after editing `lib/db/schema.ts` |
 | `npm test` | Vitest: dedup traps, normalize/split, play loop, seed summaries, loops, merge, fingerprints |
-| `npm run eval [-- --no-guard]` | Precision/recall of "same claim" per threshold setting on `eval/pairs.json` |
+| `npm run eval [-- --no-guard]` | Precision/recall of "same claim" per threshold setting on `eval/pairs.json` plus labeled pairs in `eval/harvested.json` (`--hand-written` leaves those out) |
+| `npm run harvest [-- --min 0.75]` | Adds borderline dedup decisions from `logs/dedup.jsonl` to `eval/harvested.json` with `"same": null`, for you to label |
 | `npm run simulate -- --start "…" --strategy first\|ai-random [--max 20]` | Plays chains automatically to measure chain length (point `DATABASE_URL` at a scratch DB) |
 | `npm run play:test -- --steps 10 [--start "…"] [--prefer graph\|ai]` | Plays a chain over HTTP against a running server |
 | `npm run merge -- <duplicateId> <survivorId>` | Admin merge (never deletes; logged to `logs/merge.jsonl`) |
@@ -104,7 +105,17 @@ Measured with Claude from "People get tired at night." (2026-12-06): 21 whys bef
 - **Logging:** prompts, responses and dedup decisions go to `logs/*.jsonl` (tagged with session id) rather than a new table, to avoid changing the data model.
 - **Compound picks:** a split candidate's claim nearest the effect is linked to the current statement, and the next "Why?" asks about the deepest claim. `turns.offered` also records the resolved statement id and `chosen`/`nextStatementId` on the picked candidate.
 - **Seed details:** a few seed items had dangling pronouns ("Ancestors who did…", "…require this"), so their expected splits spell out the referent. Chain 4's "Their disobedience…" also carries the Abrahamic frame. Chain 5 is left unfinished, as in the plan.
-- **No candidate caching** beyond "asking again returns the same cards"; existing edges are always shown before AI candidates.
+- **Unpicked proposals (`PROPOSALS=gate`, default):** the plan saves every unpicked card as a low-weight proposal edge. That turned each AI card nobody picked into a dead-end statement (about 60 from one 21-step chain). Now an unpicked card becomes a proposal edge only when it matched a statement already in the graph; new AI text stays in `turns.offered` (so the summary's branches not taken still show it) until a player picks it. `PROPOSALS=keep` restores the plan's rule. Nothing is deleted; statements created before this change stay, but "Random statement" no longer starts from AI text nobody picked.
+
+## Cost and latency
+
+Each "Why?" used to make about six Claude calls: one to generate candidates, one split per candidate, and same-claim checks. Now:
+
+- **Candidates are cached per statement** (`CANDIDATE_CACHE_HOURS`, default 168; 0 turns it off). A later session asking about the same statement reuses the AI cards from the latest earlier turn on it, with graph matches refreshed (merges followed, exact matches picked up), so it costs no model call. Existing edges are always shown first. If every cached card has since become a graph card, the model is asked again.
+- **Plainly single claims skip the split call** (`SPLIT_SKIP_ATOMIC`, on by default): one sentence with no connective ("because", "so", "and", "which", ";" …) and no pronoun to resolve ("it", "this", "they" …). The generate prompt already asks for single-clause candidates, so most skip it.
+- **Repeated deterministic calls** (split, same-claim) are answered from an in-process memo (`LLM_MEMO_SIZE`, default 5000; 0 turns it off).
+- **Candidates are split and matched in parallel**, so the wait is about one round of calls rather than one per card.
+- **Per-prompt models:** `LLM_MODEL_SPLIT_CLAIMS`, `LLM_MODEL_SAME_CLAIM` and `LLM_MODEL_GENERATE_EXPLANATIONS` override `LLM_MODEL` for one prompt, e.g. a smaller model for the frequent split and same-claim calls. All default to Claude Opus 5.5. Rerun `npm run eval` before trusting a smaller model for same-claim; `logs/llm.jsonl` records the model used for each call.
 
 ## Eval results (2026-12-06, Claude Opus 5.5, MiniLM embeddings, 105 pairs)
 

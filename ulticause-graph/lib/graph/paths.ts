@@ -115,12 +115,14 @@ export async function subgraph(db: Db, rootId: string, depth: number, { includeP
 }
 
 export async function randomStartStatement(db: Db): Promise<string | null> {
-  // Prefer statements that start chains (nothing they explain) and are not sinks.
+  // Prefer statements that start chains (nothing they explain) and are not
+  // sinks. Skip AI text nobody ever picked: it is a dead end, not a start.
   const [row] = await rows<{ id: string }>(
     db,
     sql`select s.id from statements s
          where s.status = 'active' and not s.is_ulticause
            and not exists (select 1 from edges e where e.cause_id = s.id and e.pick_count > 0)
+           and (s.origin <> 'ai' or exists (select 1 from edges e where e.effect_id = s.id and e.pick_count > 0))
          order by random() limit 1`,
   );
   if (row) return row.id;

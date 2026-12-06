@@ -23,6 +23,23 @@ export function currentProvider(): LlmProvider {
   return config.llmProvider === "anthropic" ? anthropicProvider : mockProvider;
 }
 
+// Deterministic prompts (split, same-claim) get the same answer for the same
+// input, so repeats within this process are answered from memory.
+const memo = new Map<string, unknown>();
+
+function remember(key: string, value: unknown) {
+  const size = config.llmMemoSize;
+  if (size <= 0) return;
+  memo.delete(key);
+  memo.set(key, value);
+  while (memo.size > size) memo.delete(memo.keys().next().value!);
+}
+
+/** Tests and scripts can start from an empty memo. */
+export function clearLlmMemo() {
+  memo.clear();
+}
+
 async function generate<P extends PromptName, O>(
   promptName: P,
   input: z.input<(typeof prompts)[P]["inputSchema"]>,
@@ -32,6 +49,12 @@ async function generate<P extends PromptName, O>(
   const prompt = prompts[promptName] as unknown as PromptDefinition<unknown, O>;
   const parsedInput = prompt.inputSchema.parse(input);
   const provider = currentProvider();
+  const memoKey = prompt.deterministic ? `${provider.name}|${config.modelFor(promptName)}|${promptName}|${JSON.stringify(parsedInput)}` : null;
+  if (memoKey && memo.has(memoKey)) {
+    const hit = memo.get(memoKey) as O;
+    remember(memoKey, hit);
+    return hit;
+  }
   let lastProblem = "";
 
   for (let attempt = 1; attempt <= 2; attempt++) {
@@ -58,6 +81,7 @@ async function generate<P extends PromptName, O>(
     logEvent("llm", {
       sessionId: options.sessionId ?? null,
       provider: provider.name,
+      model: provider.name === "mock" ? undefined : config.modelFor(promptName),
       prompt: promptName,
       attempt,
       ms: Date.now() - started,
@@ -67,7 +91,10 @@ async function generate<P extends PromptName, O>(
       output: raw,
       invalid: problem,
     });
-    if (result.success && !problem) return result.data;
+    if (result.success && !problem) {
+      if (memoKey) remember(memoKey, result.data);
+      return result.data;
+    }
     lastProblem = problem ?? "invalid output";
   }
   throw new LlmError(

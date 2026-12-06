@@ -1,6 +1,7 @@
 // Scores the dedup decision against the labeled same/different pairs and
 // reports precision and recall of "same" for each threshold setting.
-// Usage: npm run eval [-- --no-guard | --block] [--target 0.95]
+// Usage: npm run eval [-- --no-guard | --block] [--target 0.95] [--hand-written]
+// (--hand-written leaves out the labeled pairs from eval/harvested.json)
 //
 // Each pair is scored as if `b` were already in the graph and `a` arrived as a
 // new candidate: embed both, then run the same decide() used in play. The
@@ -24,6 +25,12 @@ const guardMode = args.includes("--block") ? ("block" as const) : config.dedup.g
 const target = Number(args[args.indexOf("--target") + 1]) || 0.95;
 
 const pairs: Pair[] = JSON.parse(fs.readFileSync(path.join(process.cwd(), "eval", "pairs.json"), "utf8"));
+// Pairs harvested from real play (npm run harvest) count once someone labels them.
+const harvestedFile = path.join(process.cwd(), "eval", "harvested.json");
+if (fs.existsSync(harvestedFile) && !args.includes("--hand-written")) {
+  const harvested: (Omit<Pair, "same"> & { same: boolean | null })[] = JSON.parse(fs.readFileSync(harvestedFile, "utf8"));
+  for (const h of harvested) if (typeof h.same === "boolean") pairs.push({ a: h.a, b: h.b, same: h.same, category: h.category || "harvested" });
+}
 const texts = pairs.flatMap((p) => [normalizeText(p.a), normalizeText(p.b)]);
 console.log(`${pairs.length} pairs; embeddings: ${config.embeddingModel}; same-claim check: ${currentProvider().name}${noGuard ? "; trap guard OFF" : `; guard mode: ${guardMode}`}`);
 const vectors = await embed(texts);

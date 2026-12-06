@@ -1,6 +1,6 @@
 // The play loop: start a session, get deduplicated candidates for the current
 // statement, save the player's pick as an edge, end with a summary.
-import { asc, eq } from "drizzle-orm";
+import { and, asc, desc, eq, gt, ne } from "drizzle-orm";
 import type { Db } from "./db/client";
 import {
   sessions,
@@ -12,6 +12,8 @@ import {
 } from "./db/schema";
 import { activeId, analyzeText, resolveClaim, splitShape } from "./dedup";
 import { exactKey } from "./dedup/normalize";
+import { findExact } from "./dedup/search";
+import { logEvent } from "./log";
 import { existingExplanations, refreshEdgeBranch, upsertEdge } from "./graph/edges";
 import { getStatement, randomStartStatement, type StatementView } from "./graph/paths";
 import { markUlticause, unmarkUlticause } from "./graph/ulticause";
@@ -174,23 +176,6 @@ export async function getCandidates(db: Db, sessionId: string) {
   // Roots and already-rooted statements nearby, so the chain can converge.
   const [roots, nearby] = await Promise.all([knownRoots(db, 12), nearbyRooted(db, currentId, 6)]);
 
-  // 2. Fresh candidates from the model, told what is already there.
-  const ai = await llm.generate(
-    "generate-explanations",
-    {
-      statement: current.text,
-      chain: chainTexts,
-      existing: existing.map((e) => ({ text: e.text, branch: e.branch, pick_count: e.pick_count })),
-      graph_ulticause_kind: current.isUlticause ? (current.ulticauseKind as never) : null,
-      depth: sessionTurns.filter((t) => t.chosenEdgeId).length,
-      target_depth: config.chainTargetDepth,
-      known_roots: roots.map((r) => ({ text: r.text, kind: r.kind })),
-      nearby_rooted: nearby.map((n) => ({ text: n.text, steps_to_root: n.steps_to_root })),
-    },
-    generateExplanationsOutput,
-    { sessionId },
-  );
-
   const offered: OfferedCandidate[] = existing.map((e) => ({
     text: e.text,
     branch: e.branch ?? "unlabeled",
@@ -201,35 +186,69 @@ export async function getCandidates(db: Db, sessionId: string) {
     pickCount: e.pick_count,
     source: "graph",
   }));
+  const pickCountOf = (id: string | null) => (id ? (existing.find((e) => e.cause_id === id)?.pick_count ?? 0) : 0);
+  /** Adds an AI card unless it restates the statement or a card already shown. */
+  const addAi = (o: OfferedCandidate) => {
+    const top = o.claims?.length ? o.claims[splitShape(o.claims.length, o.links ?? []).top[0]].text : o.text;
+    if (o.matchedStatementId === currentId) return; // a statement cannot explain itself
+    if (o.matchedStatementId && offered.some((x) => x.matchedStatementId === o.matchedStatementId)) return;
+    if (offered.some((x) => exactKey(x.text) === exactKey(top) || exactKey(x.text) === exactKey(o.text))) return;
+    offered.push({ ...o, pickCount: pickCountOf(o.matchedStatementId) });
+  };
 
-  // 3. Split and match every fresh candidate before showing it.
-  for (const c of ai.candidates) {
-    const analysis = await analyzeText(db, c.text, { sessionId });
-    const shape = splitShape(analysis.claims.length, analysis.links);
-    const topClaim = analysis.claims[shape.top[0]];
-    const matchedId = topClaim.decision.kind === "same" ? topClaim.decision.statementId : null;
-    if (matchedId === currentId) continue; // a statement cannot explain itself
-    if (matchedId && offered.some((o) => o.matchedStatementId === matchedId)) continue; // already on a card
-    if (offered.some((o) => exactKey(o.text) === exactKey(topClaim.text))) continue;
-    const pickCount = matchedId ? (existing.find((e) => e.cause_id === matchedId)?.pick_count ?? 0) : 0;
-    offered.push({
-      text: analysis.claims.length > 1 ? c.text : topClaim.text,
-      branch: c.branch,
-      domain: c.domain,
-      frame: c.frame,
-      status: c.status,
-      matchedStatementId: matchedId,
-      pickCount,
-      source: "ai",
-      rootKind: c.root_kind,
-      claims:
-        analysis.claims.length > 1
+  // 2. AI candidates: reused from an earlier session on this statement when
+  // possible (no model call), otherwise fresh from the model.
+  let modelSaysNoDeeper = false;
+  let ulticauseKind: OfferedCandidate["rootKind"] = null;
+  const cached = await cachedAiCandidates(db, currentId, sessionId);
+  for (const o of cached) addAi(o);
+  const fromCache = offered.some((o) => o.source === "ai");
+  if (fromCache) {
+    logEvent("dedup", { sessionId, step: "candidate-cache", statementId: currentId, reused: offered.filter((o) => o.source === "ai").length });
+  } else {
+    const ai = await llm.generate(
+      "generate-explanations",
+      {
+        statement: current.text,
+        chain: chainTexts,
+        existing: existing.map((e) => ({ text: e.text, branch: e.branch, pick_count: e.pick_count })),
+        graph_ulticause_kind: current.isUlticause ? (current.ulticauseKind as never) : null,
+        depth: sessionTurns.filter((t) => t.chosenEdgeId).length,
+        target_depth: config.chainTargetDepth,
+        known_roots: roots.map((r) => ({ text: r.text, kind: r.kind })),
+        nearby_rooted: nearby.map((n) => ({ text: n.text, steps_to_root: n.steps_to_root })),
+      },
+      generateExplanationsOutput,
+      { sessionId },
+    );
+    modelSaysNoDeeper = ai.no_deeper_explanation;
+    ulticauseKind = ai.ulticause_kind;
+
+    // 3. Split and match every fresh candidate before showing it (in parallel).
+    const analyses = await Promise.all(ai.candidates.map((c) => analyzeText(db, c.text, { sessionId })));
+    ai.candidates.forEach((c, i) => {
+      const analysis = analyses[i];
+      const shape = splitShape(analysis.claims.length, analysis.links);
+      const topClaim = analysis.claims[shape.top[0]];
+      const compound = analysis.claims.length > 1;
+      addAi({
+        text: compound ? c.text : topClaim.text,
+        branch: c.branch,
+        domain: c.domain,
+        frame: c.frame,
+        status: c.status,
+        matchedStatementId: topClaim.decision.kind === "same" ? topClaim.decision.statementId : null,
+        pickCount: 0,
+        source: "ai",
+        rootKind: c.root_kind,
+        claims: compound
           ? analysis.claims.map((cl) => ({
               text: cl.text,
               matchedStatementId: cl.decision.kind === "same" ? cl.decision.statementId : null,
             }))
           : undefined,
-      links: analysis.links.length ? analysis.links : undefined,
+        links: analysis.links.length ? analysis.links : undefined,
+      });
     });
   }
 
@@ -249,7 +268,7 @@ export async function getCandidates(db: Db, sessionId: string) {
 
   // 4. Nothing deeper is known: end the chain at an ulticause.
   if (offered.length === 0) {
-    const kind = ai.ulticause_kind ?? "unknown";
+    const kind = ulticauseKind ?? "unknown";
     await markUlticause(db, currentId, kind);
     const summary = await endSession(db, sessionId, "ulticause");
     return { noDeeper: true as const, ulticauseKind: kind, statement: await getStatement(db, currentId), summary };
@@ -265,8 +284,53 @@ export async function getCandidates(db: Db, sessionId: string) {
     statement: current,
     candidates: offered.map(toView),
     noDeeper: false as const,
-    modelSaysNoDeeper: ai.no_deeper_explanation,
+    modelSaysNoDeeper,
   };
+}
+
+/**
+ * AI cards shown for this statement in another session within the cache
+ * window, with their graph matches brought up to date. Empty when none.
+ */
+async function cachedAiCandidates(db: Db, statementId: string, sessionId: string): Promise<OfferedCandidate[]> {
+  const hours = config.candidateCacheHours;
+  if (hours <= 0) return [];
+  const since = new Date(Date.now() - hours * 3600_000);
+  const recent = await db
+    .select({ offered: turns.offered })
+    .from(turns)
+    .where(and(eq(turns.statementId, statementId), ne(turns.sessionId, sessionId), gt(turns.createdAt, since)))
+    .orderBy(desc(turns.createdAt))
+    .limit(5);
+  const source = recent.find((t) => t.offered.some((o) => o.source === "ai"));
+  if (!source) return [];
+  const out: OfferedCandidate[] = [];
+  for (const o of source.offered) {
+    if (o.source !== "ai") continue;
+    const claims = o.claims ? await Promise.all(o.claims.map((c) => refreshMatch(db, c))) : undefined;
+    const top = claims?.length ? claims[splitShape(claims.length, o.links ?? []).top[0]] : await refreshMatch(db, o);
+    out.push({
+      text: o.text,
+      branch: o.branch,
+      domain: o.domain,
+      frame: o.frame,
+      status: o.status,
+      matchedStatementId: top.matchedStatementId,
+      pickCount: 0,
+      source: "ai",
+      rootKind: o.rootKind ?? null,
+      claims,
+      links: o.links,
+    });
+  }
+  return out;
+}
+
+/** Follows merges, and picks up a statement created with this exact text since. */
+async function refreshMatch(db: Db, c: { text: string; matchedStatementId: string | null }) {
+  let id = c.matchedStatementId ? await activeId(db, c.matchedStatementId) : null;
+  id ??= (await findExact(db, c.text))?.statementId ?? null;
+  return { text: c.text, matchedStatementId: id };
 }
 
 async function textsFor(db: Db, ids: string[]): Promise<string[]> {
@@ -296,15 +360,24 @@ export async function pick(db: Db, sessionId: string, index: number) {
   let nextStatementId: string | null = null;
   let closesCycle = false;
 
-  // Every shown candidate is saved: the pick as a picked edge, the rest as
-  // low-weight proposals so untaken branches stay visible.
+  // The pick is saved as a picked edge. Unpicked cards become low-weight
+  // proposal edges so untaken branches stay visible; with PROPOSALS=gate (the
+  // default) only cards already in the graph do, so unpicked AI text does not
+  // pile up as dead-end statements. Every card stays in the turn record.
+  const gate = config.proposals === "gate";
   for (let i = 0; i < offered.length; i++) {
     const o = offered[i];
     const isChosen = i === index;
     const claims = o.claims?.length ? o.claims : [{ text: o.text, matchedStatementId: o.matchedStatementId }];
     const links = o.links ?? [];
-    const ids: string[] = [];
+    const gated = gate && !isChosen && o.source === "ai";
+    if (gated && !claims.some((c) => c.matchedStatementId)) continue;
+    const ids: (string | null)[] = [];
     for (const c of claims) {
+      if (gated && !c.matchedStatementId) {
+        ids.push(null);
+        continue;
+      }
       const { statementId } = await resolveClaim(
         db,
         { text: c.text, matchedStatementId: c.matchedStatementId },
@@ -316,14 +389,17 @@ export async function pick(db: Db, sessionId: string, index: number) {
     }
     const shape = splitShape(ids.length, links);
     for (const l of links) {
-      if (ids[l.cause] === ids[l.effect]) continue;
-      await upsertEdge(db, { causeId: ids[l.cause], effectId: ids[l.effect], branch: o.branch, origin: "ai", pick: isChosen, propose: true });
+      const cause = ids[l.cause];
+      const effect = ids[l.effect];
+      if (!cause || !effect || cause === effect) continue;
+      await upsertEdge(db, { causeId: cause, effectId: effect, branch: o.branch, origin: "ai", pick: isChosen, propose: true });
     }
     let firstEdgeId: string | null = null;
     for (const t of shape.top) {
-      if (ids[t] === effectId) continue;
+      const cause = ids[t];
+      if (!cause || cause === effectId) continue;
       const edge = await upsertEdge(db, {
-        causeId: ids[t],
+        causeId: cause,
         effectId,
         branch: o.branch,
         origin: o.source === "graph" ? "user" : "ai",
@@ -333,14 +409,14 @@ export async function pick(db: Db, sessionId: string, index: number) {
       firstEdgeId ??= edge.id;
       if (isChosen && edge.closesCycle) closesCycle = true;
     }
-    o.matchedStatementId = ids[shape.top[0]];
+    o.matchedStatementId = ids[shape.top[0]] ?? o.matchedStatementId;
     if (o.claims) o.claims = claims;
     if (isChosen) {
       if (!firstEdgeId) throw new PlayError("that candidate restates the current statement", 409);
       chosenEdgeId = firstEdgeId;
       nextStatementId = ids[shape.focus];
       o.chosen = true;
-      o.nextStatementId = nextStatementId;
+      o.nextStatementId = nextStatementId ?? undefined;
     }
   }
 

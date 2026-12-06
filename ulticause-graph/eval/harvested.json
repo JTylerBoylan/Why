@@ -1,0 +1,184 @@
+[
+  {
+    "a": "Human eyes are more sensitive to blue than to violet light.",
+    "b": "Human eyes are less sensitive to violet than blue.",
+    "same": null,
+    "category": "harvested",
+    "similarity": 0.971,
+    "predicted": "same",
+    "via": "llm",
+    "reason": "Both say human eyes are more sensitive to blue than to violet light; B just states the comparison from the other side.",
+    "traps": [
+      null
+    ]
+  },
+  {
+    "a": "Steve Jobs's pancreatic neuroendocrine cancer spread.",
+    "same": null,
+    "category": "harvested",
+    "similarity": 0.949,
+    "predicted": "new",
+    "via": "rejected",
+    "reason": "A claims the cancer spread (metastasized); B only claims he had the cancer, without saying it spread.",
+    "b": "Steve Jobs had a pancreatic neuroendocrine cancer."
+  },
+  {
+    "a": "Heat always flows spontaneously from hotter bodies to colder ones.",
+    "same": null,
+    "category": "harvested",
+    "similarity": 0.937,
+    "predicted": "new",
+    "via": "rejected",
+    "reason": "A says heat always flows this way, while B is an unquantified generic that could allow exceptions.",
+    "traps": [
+      null
+    ],
+    "b": "Heat flows spontaneously from hotter bodies to colder ones."
+  },
+  {
+    "a": "Foveal cones connecting almost one-to-one to ganglion cells gives fine detail.",
+    "same": null,
+    "category": "harvested",
+    "similarity": 0.934,
+    "predicted": "new",
+    "via": "rejected",
+    "reason": "A adds the causal claim that this wiring produces fine detail; B only states the wiring.",
+    "b": "Foveal cones connect almost one-to-one to ganglion cells."
+  },
+  {
+    "a": "Mantle convection still drives the Indian plate northward into Eurasia.",
+    "same": null,
+    "category": "harvested",
+    "similarity": 0.928,
+    "predicted": "new",
+    "via": "rejected",
+    "reason": "B adds the condition that the plate moves at unusual speed, which A does not claim.",
+    "b": "Mantle convection keeps driving the Indian plate northward into Eurasia at unusual speed."
+  },
+  {
+    "a": "Brain dopamine systems drive actions toward predicted rewards.",
+    "same": null,
+    "category": "harvested",
+    "similarity": 0.927,
+    "predicted": "new",
+    "via": "rejected",
+    "reason": "A says dopamine drives actions toward rewards (motivational role), while B says it signals predicted rewards (informational role); these are different claims.",
+    "b": "Brain dopamine systems signal predicted rewards."
+  },
+  {
+    "a": "Cancer cells escape the built-in limit on cell divisions.",
+    "same": null,
+    "category": "harvested",
+    "similarity": 0.917,
+    "predicted": "new",
+    "via": "rejected",
+    "reason": "A says cancer cells bypass the intrinsic division limit (the Hayflick limit). B asserts unlimited division, which is broader and stronger, since escaping one limit does not rule out other constraints.",
+    "traps": [
+      null
+    ],
+    "b": "Cancer cells divide without limit."
+  },
+  {
+    "a": "Gas bubbles in melt inclusions show that Central Atlantic Magmatic Province magmas carried abundant carbon dioxide from a deep mantle source.",
+    "same": null,
+    "category": "harvested",
+    "similarity": 0.916,
+    "predicted": "new",
+    "via": "rejected",
+    "reason": "A adds an evidential claim that melt-inclusion gas bubbles demonstrate this; B asserts only the conclusion.",
+    "b": "Central Atlantic Magmatic Province magmas carried abundant carbon dioxide from a deep mantle source."
+  },
+  {
+    "a": "The spin-statistics theorem of relativistic quantum field theory requires every half-integer-spin particle to be a fermion.",
+    "b": "The spin-statistics theorem of relativistic quantum field theory requires half-integer-spin particles such as electrons to obey Fermi-Dirac statistics.",
+    "same": null,
+    "category": "harvested",
+    "similarity": 0.91,
+    "predicted": "same",
+    "via": "llm",
+    "reason": "Both say the theorem requires all half-integer-spin particles to be fermions (obey Fermi-Dirac statistics); the electron example adds no condition.",
+    "traps": [
+      null
+    ]
+  },
+  {
+    "a": "Steve Jobs's pancreatic neuroendocrine cancer proved fatal.",
+    "same": null,
+    "category": "harvested",
+    "similarity": 0.909,
+    "predicted": "new",
+    "via": "rejected",
+    "reason": "A says the cancer was fatal; B only says he had it, so B is the broader claim and A adds that the cancer caused his death.",
+    "b": "Steve Jobs had a pancreatic neuroendocrine cancer."
+  },
+  {
+    "a": "Steve Jobs's pancreatic neuroendocrine cancer proved fatal.",
+    "same": null,
+    "category": "harvested",
+    "similarity": 0.905,
+    "predicted": "new",
+    "via": "rejected",
+    "reason": "A says the cancer was fatal, B says it spread; spreading and causing death are different claims.",
+    "b": "Steve Jobs's pancreatic neuroendocrine cancer spread."
+  },
+  {
+    "a": "Oxygen has six electrons in an outer shell that holds eight.",
+    "same": null,
+    "category": "harvested",
+    "similarity": 0.89,
+    "predicted": "new",
+    "via": "rejected",
+    "reason": "A says oxygen has six valence electrons in an outer shell that holds eight, while B says oxygen has eight electrons in total; these are different claims.",
+    "b": "Oxygen has eight electrons."
+  },
+  {
+    "a": "The end-Triassic mass extinction wiping out many rival archosaurs and therapsids let dinosaurs fill the vacated large land-animal niches.",
+    "same": null,
+    "category": "harvested",
+    "similarity": 0.876,
+    "predicted": "new",
+    "via": "rejected",
+    "reason": "A adds the causal claim that the extinction let dinosaurs fill vacated niches; B only states that the extinction wiped out the rivals.",
+    "b": "The end-Triassic mass extinction wiped out many rival archosaurs and therapsids."
+  },
+  {
+    "a": "The Jets' unstable ownership and frequent front-office turnover have undermined long-term player development.",
+    "same": null,
+    "category": "harvested",
+    "similarity": 0.87,
+    "predicted": "new",
+    "via": "rejected",
+    "reason": "A adds a causal claim that the instability undermined player development; B only asserts the instability exists.",
+    "b": "The Jets have had unstable ownership and frequent front-office turnover."
+  },
+  {
+    "a": "New York's intense media market pressures teams into impatient, reactive personnel decisions.",
+    "b": "Intense New York media pressure pushes teams into rushed, short-term personnel decisions.",
+    "same": null,
+    "category": "harvested",
+    "similarity": 0.864,
+    "predicted": "same",
+    "via": "llm",
+    "reason": "Both say New York's intense media pressure drives teams to hasty personnel decisions, and 'impatient, reactive' and 'rushed, short-term' are near-synonymous here."
+  },
+  {
+    "a": "Radiation and reactive chemicals continually break and alter DNA's chemical bonds.",
+    "same": null,
+    "category": "harvested",
+    "similarity": 0.856,
+    "predicted": "new",
+    "via": "rejected",
+    "reason": "B adds random thermal motion as a cause and drops 'continually'; A specifies reactive chemicals and continual action.",
+    "b": "Radiation, chemicals, and random thermal motion break and rearrange chemical bonds in DNA."
+  },
+  {
+    "a": "Lorentz invariance forces spinor field Lagrangians to be first order.",
+    "same": null,
+    "category": "harvested",
+    "similarity": 0.85,
+    "predicted": "new",
+    "via": "rejected",
+    "reason": "A concerns the order of the Lagrangian, while B concerns the order of the field equations; these are related but distinct claims.",
+    "b": "Lorentz invariance forces spinor fields to obey first-order wave equations."
+  }
+]

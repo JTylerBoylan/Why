@@ -12,6 +12,7 @@
     "seed": "tsx scripts/seed.ts",
     "play:test": "tsx scripts/play-chain.ts",
     "eval": "tsx eval/score.ts",
+    "harvest": "tsx eval/harvest.ts",
     "merge": "tsx scripts/merge.ts",
     "test": "vitest run",
     "simulate": "tsx eval/simulate.ts"

@@ -17,8 +17,9 @@ function getClient(): Anthropic {
 export const anthropicProvider: LlmProvider = {
   name: "anthropic",
   async complete<I, O>(prompt: PromptDefinition<I, O>, input: I): Promise<unknown> {
+    const model = config.modelFor(prompt.name);
     const response = await getClient().beta.messages.parse({
-      model: config.llmModel,
+      model,
       max_tokens: 16000,
       // If a safety classifier declines, the API re-runs the request on a
       // fallback model instead of failing the turn.

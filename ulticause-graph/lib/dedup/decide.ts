@@ -49,7 +49,14 @@ export async function decide(
 
   const sorted = [...neighbors].sort((x, y) => y.similarity - x.similarity);
   for (const n of sorted) {
-    if (n.similarity < thresholds.check) break;
+    if (n.similarity < thresholds.check) {
+      // Log the closest neighbor that never reached the check: a possible
+      // missed merge for `npm run harvest` to surface.
+      if (!rejected.length && !seen.size) {
+        rejected.push({ statementId: n.statementId, similarity: n.similarity, reason: "below the check threshold" });
+      }
+      break;
+    }
     // Several aliases can point at one statement; the best one decides.
     if (seen.has(n.statementId)) continue;
     seen.add(n.statementId);
