@@ -2,6 +2,18 @@
 
 Players ask "Why?" about a statement, pick the explanation they like best, and keep going until no deeper reason is known (an **ulticause**). Every pick is saved into one shared, directed graph of explanations. Built from `../ProjectPlan.pdf`; the plan's glossary terms are used the same way in code.
 
+## Start it
+
+From the folder above this one:
+
+```bash
+./start.sh              # Docker Postgres + Claude, http://localhost:3000
+./start.sh --mock 3001  # offline mock, another port
+./start.sh --pglite     # in-process PGlite instead of Docker
+```
+
+It starts the Postgres container, installs dependencies if needed, migrates and seeds once, then runs the dev server.
+
 ## Quick start (no server, no API key)
 
 ```bash
@@ -15,10 +27,18 @@ With no `DATABASE_URL`, the app uses **PGlite** (Postgres + pgvector, in process
 ### With Postgres and Claude
 
 ```bash
-docker compose up -d
+docker compose up -d --wait
 cp .env.example .env    # set DATABASE_URL and LLM_API_KEY (or ANTHROPIC_API_KEY / `ant auth login`)
 npm run seed
 npm run dev
+```
+
+Verified on `pgvector/pgvector:pg17` (pgvector 0.8): migrations, HNSW search and the full test suite (`npm run test:pg`, which recreates a scratch `ulticause_test` database in the container).
+
+To move a PGlite graph into Postgres (the target must be empty; the source is only read):
+
+```bash
+npm run db:copy -- pglite:./.data/pglite postgres://ulticause:ulticause@localhost:5432/ulticause
 ```
 
 ## Scripts
@@ -30,6 +50,8 @@ npm run dev
 | `npm run db:migrate` | Applies migrations (they also run automatically on first DB use) |
 | `npm run db:generate` | Generates a new migration after editing `lib/db/schema.ts` |
 | `npm test` | Vitest: dedup traps, normalize/split, play loop, seed summaries, loops, merge, fingerprints |
+| `npm run test:pg` | The same suite against the Docker Postgres (scratch `ulticause_test` database) |
+| `npm run db:copy -- <from> <to>` | Copies every row between databases (e.g. PGlite → Postgres); target must be empty |
 | `npm run eval [-- --no-guard]` | Precision/recall of "same claim" per threshold setting on `eval/pairs.json` plus labeled pairs in `eval/harvested.json` (`--hand-written` leaves those out) |
 | `npm run harvest [-- --min 0.75]` | Adds borderline dedup decisions from `logs/dedup.jsonl` to `eval/harvested.json` with `"same": null`, for you to label |
 | `npm run simulate -- --start "…" --strategy first\|ai-random [--max 20]` | Plays chains automatically to measure chain length (point `DATABASE_URL` at a scratch DB) |

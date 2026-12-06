@@ -8,6 +8,7 @@
     "start": "next start",
     "typecheck": "tsc --noEmit",
     "db:generate": "drizzle-kit generate",
+    "db:copy": "tsx scripts/copy-db.ts",
     "db:migrate": "tsx scripts/migrate.ts",
     "seed": "tsx scripts/seed.ts",
     "play:test": "tsx scripts/play-chain.ts",
@@ -15,6 +16,7 @@
     "harvest": "tsx eval/harvest.ts",
     "merge": "tsx scripts/merge.ts",
     "test": "vitest run",
+    "test:pg": "docker compose exec -T db psql -q -U ulticause -c 'drop database if exists ulticause_test' -c 'create database ulticause_test' && TEST_DATABASE_URL=postgres://ulticause:ulticause@localhost:5432/ulticause_test vitest run",
     "simulate": "tsx eval/simulate.ts"
   },
   "keywords": [],

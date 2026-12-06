@@ -19,7 +19,7 @@ import { getStatement, randomStartStatement, type StatementView } from "./graph/
 import { markUlticause, unmarkUlticause } from "./graph/ulticause";
 import { knownRoots, nearbyRooted, stepsToRoot } from "./graph/roots";
 import { config } from "./config";
-import { llm } from "./llm";
+import { currentProvider, llm } from "./llm";
 import { generateExplanationsOutput } from "./llm/prompts/generate-explanations.schema";
 
 export class PlayError extends Error {
@@ -302,11 +302,14 @@ async function cachedAiCandidates(db: Db, statementId: string, sessionId: string
     .where(and(eq(turns.statementId, statementId), ne(turns.sessionId, sessionId), gt(turns.createdAt, since)))
     .orderBy(desc(turns.createdAt))
     .limit(5);
-  const source = recent.find((t) => t.offered.some((o) => o.source === "ai"));
+  // Cards the offline mock made ("Placeholder …") are never reused for a real model.
+  const usable = (o: OfferedCandidate) =>
+    o.source === "ai" && (currentProvider().name === "mock" || !o.text.startsWith("Placeholder "));
+  const source = recent.find((t) => t.offered.some(usable));
   if (!source) return [];
   const out: OfferedCandidate[] = [];
   for (const o of source.offered) {
-    if (o.source !== "ai") continue;
+    if (!usable(o)) continue;
     const claims = o.claims ? await Promise.all(o.claims.map((c) => refreshMatch(db, c))) : undefined;
     const top = claims?.length ? claims[splitShape(claims.length, o.links ?? []).top[0]] : await refreshMatch(db, o);
     out.push({
