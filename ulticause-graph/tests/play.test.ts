@@ -1,0 +1,278 @@
+// Integration tests on an in-memory PGlite database with the mock LLM.
+import { beforeAll, describe, expect, it } from "vitest";
+import { eq, sql } from "drizzle-orm";
+import { getDb, rows, type Db } from "../lib/db/client";
+import { edges, statements, turns } from "../lib/db/schema";
+import { closesCycle, upsertEdge } from "../lib/graph/edges";
+import { mergeStatements } from "../lib/graph/merge";
+import { statementWithLinks } from "../lib/graph/paths";
+import { endSession, getCandidates, pick, sessionSummary, startSession } from "../lib/play";
+import { fingerprint } from "../lib/fingerprint";
+import { seedChains } from "../seed/chains";
+import { seed } from "../scripts/seed";
+
+let db: Db;
+
+async function idOf(text: string): Promise<string> {
+  const [s] = await db.select({ id: statements.id }).from(statements).where(eq(statements.text, text));
+  if (!s) throw new Error(`no statement "${text}"`);
+  return s.id;
+}
+
+/** Plays from `startText`, always picking the card with the expected next text. */
+async function playPath(startText: string, path: string[], userId?: string) {
+  const { session, user } = await startSession(db, { statementId: await idOf(startText), userId });
+  for (const next of path) {
+    const c = await getCandidates(db, session.id);
+    if (c.noDeeper) throw new Error(`chain ended early before "${next}"`);
+    const card = c.candidates.find((x) => x.text === next);
+    if (!card) throw new Error(`no card "${next}" among ${c.candidates.map((x) => x.text).join(" | ")}`);
+    const p = await pick(db, session.id, card.index);
+    expect(p.nextStatement?.text).toBe(next);
+  }
+  return { sessionId: session.id, userId: user.id };
+}
+
+beforeAll(async () => {
+  db = await getDb();
+  await seed(db, { quiet: true });
+});
+
+describe("milestone 1: seeded graph", () => {
+  it("returns a seeded statement with its causes and effects", async () => {
+    const view = await statementWithLinks(db, await idOf("Nothing travels faster than light."));
+    expect(view?.causes.map((c) => c.text)).toEqual([
+      "If anything traveled faster than light, some observers would see effects before causes.",
+    ]);
+    expect(view?.effects.map((c) => c.text)).toEqual(["Changes in a charge's field spread at light speed."]);
+  });
+
+  it("keeps one node for the shared start and marks the four roots", async () => {
+    const [{ n }] = await rows<{ n: number }>(db, sql`select count(*)::int as n from statements where text = 'People wear clothes.'`);
+    expect(n).toBe(1);
+    const roots = await db.select({ text: statements.text, kind: statements.ulticauseKind }).from(statements).where(eq(statements.isUlticause, true));
+    expect(roots.map((r) => r.kind).sort()).toEqual(["logical_truth", "physical_axiom", "physical_axiom", "theological"]);
+  });
+
+  it("splits compound seed items and links them cause → effect", async () => {
+    const lessDense = await idOf("Hotter rock is less dense than cooler rock.");
+    const rises = await idOf("Less dense rock rises.");
+    const [e] = await db.select().from(edges).where(eq(edges.causeId, lessDense));
+    expect(e.effectId).toBe(rises);
+  });
+
+  it("gives every framed claim in chain 4 the Abrahamic frame", async () => {
+    const framed = await db.select({ text: statements.text, frame: statements.frame }).from(statements).where(sql`${statements.text} like 'According to Abrahamic%'`);
+    expect(framed.length).toBeGreaterThanOrEqual(8);
+    expect(framed.every((f) => f.frame === "Abrahamic tradition")).toBe(true);
+  });
+});
+
+describe("milestone 2 + 5: play loop, ulticauses and summary", () => {
+  it("plays seed chain 3 to its ulticause and produces the right summary", async () => {
+    const chain = seedChains[2];
+    const expected = [
+      "Societies have rules about covering the body.",
+      "Covering the body limits sexual attention and conflict.",
+      "People compete for and guard partners.",
+      "Ancestors who competed for and guarded partners had more children.",
+      "Traits that lead to more children spread.",
+      "Whatever leaves more copies becomes a bigger share.",
+      'Leaving more copies means becoming a bigger share, by what "more" means.',
+    ];
+    const { sessionId } = await playPath("People wear clothes.", expected);
+    const end = await getCandidates(db, sessionId);
+    expect(end.noDeeper).toBe(true);
+    if (!end.noDeeper) return;
+    expect(end.ulticauseKind).toBe(chain.ulticauseKind);
+    const s = end.summary;
+    expect(s.endReason).toBe("ulticause");
+    expect(s.start.text).toBe("People wear clothes.");
+    expect(s.path.map((p) => p.text)).toEqual(["People wear clothes.", ...expected]);
+    expect(s.ulticause?.text).toBe(expected[expected.length - 1]);
+    expect(s.ulticause?.ulticauseKind).toBe("logical_truth");
+    expect(s.depth).toBe(7);
+    // The first fork offered the other seeded routes (evolution, religion, status) and fresh AI branches.
+    const firstFork = s.branchesNotTaken.filter((b) => b.step === 1).map((b) => b.text);
+    expect(firstFork).toContain("Humans lost most of their body hair.");
+    expect(firstFork).toContain("According to Abrahamic tradition, God wants bodies covered.");
+    expect(firstFork).toContain("Clothes signal identity.");
+    // Every step is saved in turns.
+    const saved = await db.select().from(turns).where(eq(turns.sessionId, sessionId));
+    expect(saved.filter((t) => t.chosenEdgeId)).toHaveLength(7);
+  });
+
+  it("plays seed chain 4 to the theological root", async () => {
+    const path = [
+      "According to Abrahamic tradition, God wants bodies covered.",
+      "According to Abrahamic tradition, Adam and Eve were ashamed after eating the forbidden fruit.",
+      "According to Abrahamic tradition, Adam and Eve's disobedience cost them their innocence.",
+      "According to Abrahamic tradition, God gave humans free will.",
+      "According to Abrahamic tradition, love only counts if freely chosen.",
+      "According to Abrahamic tradition, love is God's nature.",
+      "According to Abrahamic tradition, God is the uncaused first cause.",
+    ];
+    // Step 2 shows the compound seed explanation as its top claim ("God clothed Adam and Eve");
+    // the seed linked the shame claim beneath it, so walk via the top claim.
+    const { session } = await startSession(db, { statementId: await idOf("People wear clothes.") });
+    let c = await getCandidates(db, session.id);
+    if (c.noDeeper) throw new Error("unexpected end");
+    await pick(db, session.id, c.candidates.find((x) => x.text === path[0])!.index);
+    c = await getCandidates(db, session.id);
+    if (c.noDeeper) throw new Error("unexpected end");
+    const clothed = c.candidates.find((x) => x.text === "According to Abrahamic tradition, God clothed Adam and Eve.")!;
+    await pick(db, session.id, clothed.index);
+    c = await getCandidates(db, session.id);
+    if (c.noDeeper) throw new Error("unexpected end");
+    await pick(db, session.id, c.candidates.find((x) => x.text === path[1])!.index);
+    for (const next of path.slice(2)) {
+      c = await getCandidates(db, session.id);
+      if (c.noDeeper) throw new Error("unexpected end");
+      await pick(db, session.id, c.candidates.find((x) => x.text === next)!.index);
+    }
+    const end = await getCandidates(db, session.id);
+    expect(end.noDeeper && end.ulticauseKind).toBe("theological");
+  });
+
+  it("shows pick counts and marks candidates already in the graph", async () => {
+    const { session } = await startSession(db, { statementId: await idOf("The sky is blue.") });
+    const c = await getCandidates(db, session.id);
+    if (c.noDeeper) throw new Error("unexpected end");
+    const seeded = c.candidates.filter((x) => x.source === "graph");
+    expect(seeded.length).toBe(2);
+    expect(seeded.every((x) => x.inGraph && x.pickCount >= 1)).toBe(true);
+    // Asking again before picking returns the same cards.
+    const again = await getCandidates(db, session.id);
+    expect(!again.noDeeper && again.turnId).toBe(c.turnId);
+  });
+
+  it("keeps unpicked proposals as low-weight edges", async () => {
+    const { session } = await startSession(db, { statementId: await idOf("Clothes signal identity.") });
+    const c = await getCandidates(db, session.id);
+    if (c.noDeeper) throw new Error("unexpected end");
+    const unpicked = c.candidates.find((x) => x.source === "ai")!;
+    await pick(db, session.id, c.candidates.find((x) => x.source === "graph")!.index);
+    const [e] = await rows<{ pick_count: number; proposal_count: number }>(
+      db,
+      sql`select e.pick_count, e.proposal_count from edges e join statements s on s.id = e.cause_id where s.text = ${unpicked.text}`,
+    );
+    expect(e).toEqual({ pick_count: 0, proposal_count: 1 });
+  });
+
+  it("player 'no deeper reason' marks the current statement as an ulticause", async () => {
+    const { session } = await startSession(db, { statementId: await idOf("Germs that infect common hosts leave the most copies.") });
+    const summary = await endSession(db, session.id, "ulticause");
+    expect(summary.ulticause?.text).toBe("Germs that infect common hosts leave the most copies.");
+    expect(summary.ulticause?.ulticauseKind).toBe("unknown");
+  });
+
+  it("starts a session from typed text and deduplicates it", async () => {
+    const { statement } = await startSession(db, { text: "the sky is blue" });
+    expect(statement?.id).toBe(await idOf("The sky is blue."));
+  });
+});
+
+describe("loops and cycles", () => {
+  it("detects that an edge would close a loop and still inserts it", async () => {
+    const a = await idOf("Heat pushes atoms farther apart.");
+    const b = await idOf("Hotter rock is less dense than cooler rock.");
+    // a explains b already; b → a closes a loop.
+    expect(await closesCycle(db, b, a)).toBe(true);
+    const e = await upsertEdge(db, { causeId: b, effectId: a, origin: "user", propose: true });
+    expect(e.closesCycle).toBe(true);
+  });
+
+  it("ends a chain with reason 'loop' when it returns to a visited statement", async () => {
+    // The loop edge above makes "Hotter rock is less dense" a candidate explanation of "Heat pushes atoms...".
+    const { session } = await startSession(db, { statementId: await idOf("Hotter rock is less dense than cooler rock.") });
+    let c = await getCandidates(db, session.id);
+    if (c.noDeeper) throw new Error("unexpected end");
+    await pick(db, session.id, c.candidates.find((x) => x.text === "Heat pushes atoms farther apart.")!.index);
+    c = await getCandidates(db, session.id);
+    if (c.noDeeper) throw new Error("unexpected end");
+    const back = c.candidates.find((x) => x.text === "Hotter rock is less dense than cooler rock.")!;
+    const p = await pick(db, session.id, back.index);
+    expect(p.ended && p.endReason).toBe("loop");
+  });
+});
+
+describe("admin merge", () => {
+  it("merges a duplicate: moves edges and aliases, adds pick counts, keeps the row", async () => {
+    const survivor = await idOf("Electron clouds resist overlapping.");
+    const [dup] = await db.insert(statements).values({ text: "Electron clouds resist overlapping each other.", origin: "ai" }).returning();
+    const effect = await idOf("Atoms resist squeezing more than stretching.");
+    await upsertEdge(db, { causeId: dup.id, effectId: effect, origin: "ai", pick: true, propose: true });
+    const [before] = await db.select().from(edges).where(sql`${edges.causeId} = ${survivor} and ${edges.effectId} = ${effect}`);
+    await mergeStatements(db, dup.id, survivor);
+    const [after] = await db.select().from(edges).where(sql`${edges.causeId} = ${survivor} and ${edges.effectId} = ${effect}`);
+    expect(after.pickCount).toBe(before.pickCount + 1);
+    const [merged] = await db.select().from(statements).where(eq(statements.id, dup.id));
+    expect(merged.status).toBe("merged");
+    expect(merged.mergedInto).toBe(survivor);
+    const view = await statementWithLinks(db, dup.id);
+    expect(view?.statement.id).toBe(survivor);
+    expect(view?.aliases).toContain("Electron clouds resist overlapping each other.");
+  });
+});
+
+describe("milestone 6: fingerprints", () => {
+  it("gives two players with different habits clearly different fingerprints", async () => {
+    const physicsPath = [
+      "Humans lost most of their body hair.",
+      "Less body hair let human ancestors sweat off heat.",
+      "East African forests shrank into open grassland.",
+      "Rising East African highlands dried the climate.",
+    ];
+    const religionPath = [
+      "According to Abrahamic tradition, God wants bodies covered.",
+      "According to Abrahamic tradition, God clothed Adam and Eve.",
+    ];
+    const p1 = await playPath("People wear clothes.", physicsPath);
+    await endSession(db, p1.sessionId, "quit");
+    await playPath("People wear clothes.", physicsPath, p1.userId).then((s) => endSession(db, s.sessionId, "quit"));
+
+    const p2 = await playPath("People wear clothes.", religionPath);
+    await endSession(db, p2.sessionId, "ulticause");
+
+    const f1 = (await fingerprint(db, p1.userId))!;
+    const f2 = (await fingerprint(db, p2.userId))!;
+    expect(f1.branchShare[0].branch).toBe("evolution");
+    expect(f2.branchShare[0].branch).toBe("religion");
+    expect(f1.framedShare).toBe(0);
+    expect(f2.framedShare).toBe(1);
+    expect(f1.averageDepth).toBe(4);
+    expect(f2.averageDepth).toBe(2);
+    expect(f2.ulticauses).toEqual([{ kind: "unknown", count: 1 }]);
+    expect(f1.ulticauses).toEqual([]);
+  });
+});
+
+describe("summary", () => {
+  it("reports an in-progress session", async () => {
+    const { session } = await startSession(db, { statementId: await idOf("The sky is blue.") });
+    const s = await sessionSummary(db, session.id);
+    expect(s.ended).toBe(false);
+    expect(s.depth).toBe(0);
+  });
+});
+
+describe("steering toward roots", () => {
+  it("ranks graph cards by steps to a root and reports the distance", async () => {
+    const { session } = await startSession(db, { statementId: await idOf("People wear clothes.") });
+    const c = await getCandidates(db, session.id);
+    if (c.noDeeper) throw new Error("unexpected end");
+    const known = c.candidates.filter((x) => x.stepsToRoot !== null).map((x) => x.stepsToRoot!);
+    expect(known.length).toBeGreaterThanOrEqual(3);
+    expect([...known].sort((a, b) => a - b)).toEqual(known);
+    expect(c.candidates[0].stepsToRoot).toBe(Math.min(...known));
+    // Chain 3: "Societies have rules…" is 6 more whys from its logical-truth root.
+    const society = c.candidates.find((x) => x.text === "Societies have rules about covering the body.");
+    expect(society?.stepsToRoot).toBe(6);
+  });
+
+  it("ends the chain as soon as it reaches a statement already marked as a root", async () => {
+    const { session } = await startSession(db, { statementId: await idOf("Causes always come before effects.") });
+    const c = await getCandidates(db, session.id);
+    expect(c.noDeeper && c.ulticauseKind).toBe("physical_axiom");
+  });
+});

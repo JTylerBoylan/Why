@@ -1,0 +1,19 @@
+# Postgres with pgvector for local development.
+# Then set DATABASE_URL=postgres://ulticause:ulticause@localhost:5432/ulticause
+services:
+  db:
+    image: pgvector/pgvector:pg17
+    environment:
+      POSTGRES_USER: ulticause
+      POSTGRES_PASSWORD: ulticause
+      POSTGRES_DB: ulticause
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ulticause"]
+      interval: 5s
+      retries: 10
+volumes:
+  pgdata:
